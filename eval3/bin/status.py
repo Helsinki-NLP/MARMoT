@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# Read-only status inventory: the plan defines the expected artifact names.
+# Status inventory (may cache archive indexes and clear stale job flags): the plan defines the expected artifact names.
 # Prefer live files; inspect tar archives only for missing planned artifacts.
 # Archive members are not extracted and duplicate names count only once.
 # Existence is not a content-validity or checkpoint-freshness check.
@@ -7,6 +7,9 @@
 from __future__ import annotations
 
 import argparse
+import json
+import os
+import tempfile
 import re
 import subprocess
 import sys
@@ -235,39 +238,83 @@ def archive_warning(archive: Path, exc: Exception) -> None:
     print(f"status.py: WARNING: cannot read {archive}: {exc}", file=sys.stderr)
 
 
+def archive_signature(archive: Path) -> list[int]:
+    st = archive.stat()
+    return [st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns]
+
+
+def archive_inventory(archive: Path, directory: str) -> dict:
+    """Cache direct regular-file members and the archived plan, if present."""
+    signature = archive_signature(archive)
+    index = archive.with_name(archive.name + ".index.json")
+    try:
+        cached = json.loads(index.read_text(encoding="utf-8"))
+        if (cached.get("version") == 1 and cached.get("signature") == signature
+                and cached.get("directory") == directory
+                and isinstance(cached.get("names"), list)
+                and all(isinstance(n, str) for n in cached["names"])
+                and (cached.get("plan") is None or isinstance(cached["plan"], str))):
+            return cached
+    except (OSError, ValueError, TypeError, AttributeError, KeyError):
+        pass
+
+    names = set()
+    plan = None
+    with tarfile.open(archive, "r|*") as tf:
+        for member in tf:
+            path = PurePosixPath(member.name)
+            if not member.isfile() or path.parent != PurePosixPath(directory):
+                continue
+            names.add(path.name)
+            if directory == "tasks" and path.name == "plan.out" and plan is None:
+                stream = tf.extractfile(member)
+                if stream is not None:
+                    with stream:
+                        plan = stream.read().decode("utf-8", errors="replace")
+    if archive_signature(archive) != signature:
+        raise ValueError("archive changed during inventory scan")
+    cached = {"version": 1, "signature": signature, "directory": directory,
+              "names": sorted(names), "plan": plan}
+    # The cache is optional. Never modify the archive itself.
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8",
+                dir=index.parent, prefix=index.name + ".", delete=False) as f:
+            tmp = Path(f.name)
+            json.dump(cached, f)
+        os.replace(tmp, index)
+    except OSError:
+        pass
+    finally:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return cached
+
+
 def archived_plan(plan_file: Path) -> str:
-    """Read the archived plan in memory, without extracting any files."""
+    """Read the archived plan via the disposable inventory cache."""
     for archive in archive_paths(plan_file.parent):
         try:
-            with tarfile.open(archive, "r:*") as tf:
-                expected = PurePosixPath(plan_file.parent.name, plan_file.name)
-                for member in tf:
-                    if member.isfile() and PurePosixPath(member.name) == expected:
-                        stream = tf.extractfile(member)
-                        if stream is not None:
-                            with stream:
-                                return stream.read().decode("utf-8", errors="replace")
-                raise ValueError(f"missing {expected}")
+            plan = archive_inventory(archive, plan_file.parent.name)["plan"]
+            if plan is not None:
+                return plan
+            raise ValueError(f"missing {plan_file.parent.name}/{plan_file.name}")
         except (OSError, tarfile.TarError, EOFError, ValueError) as exc:
             archive_warning(archive, exc)
     return ""
 
 
 def include_archived_names(directory: Path, names: set[str], expected: set[str]) -> set[str]:
-    """Consult archives only if planned names are absent from the live directory."""
+    """Consult cached archives only for missing planned names."""
     missing = expected - names
     if not missing:
         return names
-
     for archive in archive_paths(directory):
-        found = set()
         try:
-            with tarfile.open(archive, "r:*") as tf:
-                for member in tf:
-                    path = PurePosixPath(member.name)
-                    if (member.isfile() and path.parent == PurePosixPath(directory.name)
-                            and path.name in missing):
-                        found.add(path.name)
+            found = missing.intersection(archive_inventory(archive, directory.name)["names"])
         except (OSError, tarfile.TarError, EOFError, ValueError) as exc:
             archive_warning(archive, exc)
             continue
@@ -293,6 +340,7 @@ def test_type_counts(outputs: list[str]) -> Counter[str]:
     in the tests column.
     """
     counts: Counter[str] = Counter()
+
 
     for name in outputs:
         task_name = name.split("_", 1)[0]

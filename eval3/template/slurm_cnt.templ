@@ -64,4 +64,15 @@ trap on_exit EXIT
 
 
 
+
+
+# Start a new Make process rather than inheriting recursive Make state.
+unset MAKELEVEL MAKEFLAGS MFLAGS MAKEOVERRIDES
+# FIRST_GOAL must be a model alias, never a submission target.
+case "${FIRST_GOAL:-}" in
+    ""|infer|infer-score|mk-infer|mk-infer-score|score|mk-score|continue-eval|continue-eval-force)
+        echo "ERROR: Invalid continuation model alias: ${FIRST_GOAL:-}" >&2
+        exit 1
+        ;;
+esac
 make -C "${SELFDIR}" "${FIRST_GOAL}" continue-eval

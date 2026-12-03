@@ -1,13 +1,25 @@
 # Model aliases are positional Make goals, not ordinary workflow targets.
 # The first goal selects the model for the remaining goals in this invocation.
 
-# Resolve alias used as the first goal, if any.
-FIRST_GOAL := $(firstword $(MAKECMDGOALS))
-ifneq ($(filter $(FIRST_GOAL),$(MODEL_ALIASES)),)
-  MODELDIR := $(MODEL_$(FIRST_GOAL))
+# The literal first command-line goal is not necessarily a model alias.
+COMMAND_FIRST_GOAL := $(firstword $(MAKECMDGOALS))
+FIRST_GOAL := $(COMMAND_FIRST_GOAL)
+ifneq ($(filter $(COMMAND_FIRST_GOAL),$(MODEL_ALIASES)),)
+  MODELDIR := $(MODEL_$(COMMAND_FIRST_GOAL))
   MODEL_ALIAS_USED := 1
 else
   MODEL_ALIAS_USED := 0
+  # Recover the registered alias for explicit MODELDIR invocations.
+  ifneq ($(strip $(MODELDIR)),)
+    MATCHING_MODEL_ALIASES := $(strip \
+      $(foreach a,$(MODEL_ALIASES),\
+        $(if $(filter $(patsubst %/,%,$(MODELDIR)),\
+                     $(patsubst %/,%,$(MODEL_$(a)))),$(a))))
+
+    ifeq ($(words $(MATCHING_MODEL_ALIASES)),1)
+      FIRST_GOAL := $(MATCHING_MODEL_ALIASES)
+    endif
+  endif
 endif
 # If any alias appears later in the goal list, reject it.
 LATE_MODEL_GOALS := $(filter $(MODEL_ALIASES),$(wordlist 2,$(words $(MAKECMDGOALS)),$(MAKECMDGOALS)))

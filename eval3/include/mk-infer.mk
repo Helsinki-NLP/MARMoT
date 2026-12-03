@@ -132,11 +132,11 @@ infer-score: infer $(INF_FLAG)
 
 mk-infer-force:
 > @$(MAKE) --no-print-directory -C "$(SELFDIR)" \
->   MODELDIR="$(MODELDIR)" MODEL="$(MODEL)" FORCE_PAIRS=1 infer
+>   FORCE_PAIRS=1 "$(FIRST_GOAL)" infer
 
 mk-infer-score-force:
 > @$(MAKE) --no-print-directory -C "$(SELFDIR)" \
->   MODELDIR="$(MODELDIR)" MODEL="$(MODEL)" FORCE_PAIRS=1 infer-score
+>   FORCE_PAIRS=1 "$(FIRST_GOAL)" infer-score
 
 mk-infer: infer
 > @true
