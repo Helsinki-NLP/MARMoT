@@ -50,6 +50,37 @@ Artifact compatibility is the goal: preserve original task IDs, canonical benchm
 
 Suggested sequence: freeze eval3 policy; finish or stop all jobs; inventory and verify outputs; retain reports and backups; configure the shared same-device directory; pilot eval4 with isolated work; compare results and failure behavior; then transfer ownership of production outputs. Rollback must not allow two schedulers to write concurrently.
 
+## Multi-user concurrency and atomic work reservation
+
+The current eval3 workflow provides best-effort protection against duplicate submissions, but does not implement atomic mutual exclusion.
+
+The submission checks in `include/mk-slurm.mk` (`clean-inf-lock`, `clean-cnt-lock`, and `clean-met-lock`) inspect model-local submission flags and query Slurm for existing jobs. The submission recipes subsequently submit jobs and record their job IDs.
+
+The check, submission, and recording operations are separate. Concurrent invocations may therefore introduce a check-then-act race condition:
+
+1. Two invocations independently find no active job.
+2. Both submit new jobs for the same model.
+3. Both write to the same submission flag.
+4. Only one job ID remains recorded.
+
+Concurrent planning and script generation may also interfere with each other. Artifact-level checks in the inference runner reduce redundant computation but do not constitute atomic task reservation.
+
+A possible improvement is an atomic per-model workflow lock covering:
+
+- Checking existing Slurm jobs and submission flags.
+- Replanning and generating configuration files.
+- Generating submission scripts.
+- Submitting jobs and recording their IDs.
+
+The lock should protect workflow preparation and submission rather than remain held throughout GPU computation. Submission flags would continue to represent active Slurm jobs.
+
+Potential implementations include atomic directory creation or filesystem locking (`flock`). Their suitability for LUMI's shared Lustre filesystem must be verified. Recursive Make invocations, continuation jobs, shared permissions, interrupted submissions, stale-lock recovery, and failures between Slurm submission and job-ID recording require particular attention.
+
+The experimental shared inference queue provides an alternative direction for eval4: atomic reservation of individual inference tasks rather than exclusive reservation of entire models. This would allow finer-grained distribution of work across users and workers.
+
+Multi-user concurrency and failure recovery should be explicitly tested before either mechanism is considered reliable.
+
+
 ## Documentation release verification
 
 The handover is based on the supplied November 2026 archive and the maintainer's operational context. The original handover preserved existing Markdown files and executable code, changing only the Makefile help recipe and adding new guides. The subsequent archive-aware `status.py` update has been reported working by the maintainer; this documentation revision records that change without further software modifications. No live Slurm submissions, dataset downloads, archive deletion or migration were performed. The repository URL, current Slack decisions, live permissions, exact eval4 setup and scientific benchmark revisions require confirmation from the team. The help was rendered locally; operational commands were inspected statically, not certified by execution on LUMI.

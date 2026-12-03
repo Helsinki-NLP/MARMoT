@@ -357,7 +357,8 @@ compare:
 
 .PHONY: squeue
 squeue:
-> @squeue -u $$USER -o "%.4Q %.18i %.9P %.47j %.8T %.10M %.9l %.6D %R"
+> @squeue -u $$USER --sort=i \
+>   -o "%.4Q %.18i %.9P %.47j %.8T %.10M %.9l %.6D %.25E %R"
 
 list-groups:
 > @:
