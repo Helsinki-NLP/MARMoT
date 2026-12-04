@@ -1,241 +1,361 @@
-# Evaluation Makefile fragments
+# MARMoT eval3 — operator handover
 
-This directory contains the GNU Make fragments used by the `eval2` model-evaluation workflow. They prepare a model, select evaluation language pairs, generate inference and scoring calls, create SLURM jobs, submit those jobs, and continue the pipeline until no work remains.
+Eval3 is a valuable, substantially automated evaluation system built through a major development effort. It turns heterogeneous multilingual Mammoth checkpoints into comparable benchmark results, handles task and vocabulary sharing, prepares inference and scoring jobs, resumes unfinished work and provides reusable evaluation artifacts and analysis tools. It has supported large model collections without requiring operators to manually construct hundreds of translation commands. Its artifact and YAML conventions are a particularly useful foundation for future development.
 
-These files are **not standalone Makefiles**. The parent [`../Makefile`](../Makefile) defines the configuration and derived paths, selects a model, and includes the fragments in workflow order:
+The system has accumulated complexity because model formats, storage layouts, evaluation requirements and scheduling strategies evolved during development, often before simple, agreed environment, artifact and scheduler specifications were available. The existing RFCs now provide a foundation for consolidating these decisions. Eval3 is usable today; it is not a fully portable, self-configuring or universally tested service.
 
-```make
-include $(SELFDIR)/include/mk-basic.mk
-include $(SELFDIR)/include/mk-pairs.mk
-include $(SELFDIR)/include/mk-calls.mk
-include $(SELFDIR)/include/mk-slurm.mk
-include $(SELFDIR)/include/mk-infer.mk
-include $(SELFDIR)/include/mk-score.mk
-include $(SELFDIR)/include/mk-contr.mk
+## Start here
+
+- This guide: normal workflow, from installation to archived results.
+- [CHEATSHEET.md](CHEATSHEET.md): commands for everyday use.
+- [SURVIVAL-GUIDE.md](SURVIVAL-GUIDE.md): exceptions, recovery and migration.
+- [DEVELOPMENT-NOTES.md](DEVELOPMENT-NOTES.md): limitations, priorities and eval4 handover.
+- `make help`: command index; an asterisk identifies recommended frequent commands, not a literal part of the command.
+
+Existing `RFC-EVAL-ARTIFACTS.md`, `RFC-EVAL-YAML.md`, `RFC_EVAL-VIEW.md` and the existing component Markdown files remain unchanged. Read the RFCs for intended contracts; this guide describes the supplied implementation and calls out deviations. The implementation snapshot used for validation is from 3 December 2026. See [VALIDATION.md](VALIDATION.md) for the scope of local tests and remaining LUMI acceptance tests. Commands below are examples for LUMI, not a claim that they have been executed in a live cluster during this documentation review.
+
+Read the unindented paragraphs and command blocks for the normal workflow. Indented sections provide concrete examples, prerequisites, alternatives and special situations; they are not additional steps to execute in sequence.
+
+## 0. Obtain and configure the system
+
+Obtain the repository and check the shared environment. If you already have a checkout, use it instead. Verify access before downloading or installing anything.
+
+```sh
+git clone https://github.com/Helsinki-NLP/MARMoT.git
+cd MARMoT/eval3
+make help
+ls /scratch/project_462001087/shared/testing-shared/data
 ```
 
-Run targets through the parent Makefile from `SELFDIR`; do not invoke an individual fragment with `make -f`.
+- **Configuration and benchmark downloads.**
 
-## Files
+  Use a login node, Bash, GNU Make (recipes use `>`), Slurm, Singularity and a modern Python (`module load cray-python`; planner annotations require Python 3.10+). Ensure access to the model checkpoints, benchmark data, Mammoth source and shared environments. Coordinate changes to shared environments with their owners.
 
-| File | Responsibility |
-| --- | --- |
-| `mk-model.mk` | Declares model aliases and maps each alias to its model directory. |
-| `mk-basic.mk` | Validates model inputs, inspects checkpoints, selects the compatible Mammoth installation, creates output directories, and provisions scoring/plotting virtual environments. |
-| `mk-pairs.mk` | Derives proposed supervised and zero-shot language pairs and requires the user to accept or edit them unless force mode is used. |
-| `mk-calls.mk` | Runs the inference planner and creates per-task YAML files plus inference and scoring call lists. |
-| `mk-slurm.mk` | Expands the templates in `../template`, calculates resources, creates submission commands, and prevents conflicting jobs. |
-| `mk-infer.mk` | Checks inference planning, submits the inference job, and optionally schedules a continuation job. |
-| `mk-score.mk` | Checks scoring planning, submits the SacreBLEU job, and schedules a continuation job. COMET is currently a placeholder. |
-| `mk-contr.mk` | Replans after a job completes and dispatches the next required stage; it can also continue all declared models. |
+  Configuration checklist:
 
-## Requirements
+  | Location | Settings to verify |
+  |---|---|
+  | `Makefile` | `JOBPROJECT` (Slurm account, currently project_462001509), `DISKPROJECT` (currently project_462001087), `TESTINGDIR`, `DATADIR`, Mammoth backend paths, `VENV`, scoring/view/plot environments |
+  | `include/mk-model.mk` | `PMODELS`, `NMODELS`, `XMODELS`, `EXTRA_PYTORCH_ROOTS`, `EXTRA_XTRANSFORMERS_ROOTS`, manual aliases, ready-file path |
+  | `include/mk-confs.mk` | `SIF` container, Python environments and lang2vec setup |
+  | `template/slurm_*.templ`, `bin/eval3_worker.slurm` | account, partitions, time limits, bind mounts, executable paths |
+  | `Makefile` archive section | `HPO_ROOT` (bulk default: hpo; single-model root inferred unless overridden) |
 
-The workflow is designed for the CSC/LUMI environment and assumes:
+  Current `TESTINGDIR` is `/scratch/$(DISKPROJECT)/shared/testing-shared`; `DATADIR` is its `data` child. `make venvs` builds missing scoring, plotting and viewing environments and installs lang2vec; the Mammoth inference environment is separately provisioned. `make find-sif` and `make test-sif` help diagnose the container (the latter requests resources). Do not assume a new account has permission to modify shared installations.
 
-- GNU Make and Bash; the parent Makefile uses `.RECIPEPREFIX := >` and Bash recipes;
-- SLURM commands such as `sbatch`, `squeue`, and `srun`;
-- environment modules, including `cray-python`;
-- Singularity and a readable `.sif` image;
-- the Mammoth source/installations configured by `MAMMOTHDEF` and `MAMMOTH64`;
-- helper programs under `$(SELFDIR)/bin`, notably `inf_pairs.py`, `inf_plan.py`, `slurm_wrapper.sh`, and `inspect-model-files.py`; and
-- the SLURM templates and distributor in `../template` and `../slurm_distr.sh`.
+  **Benchmark data**
 
-Paths, project IDs, partitions, container images, and model aliases are installation-specific. Review the configuration block in `../Makefile` and `mk-model.mk` before use on another account or cluster.
+  Follow `downloaders/README.md` for environment setup and Hugging Face authentication, including accepting FLORES+ terms. The actual downloader scripts write relative `data/...` paths, so run them from `TESTINGDIR`, not its `data` child. For example, after setting real paths:
 
-## Selecting a model
+  ```sh
+  # Set the absolute path to the eval3 checkout.
+  EVAL3=/absolute/path/to/MARMoT/eval3
+  # Set the shared benchmark workspace path.
+  TESTINGDIR=/absolute/path/to/testing-shared
+  # Load the modern Python environment on LUMI.
+  module load cray-python
+  # Run downloaders from the workspace containing data/.
+  cd "$TESTINGDIR"
+  # Activate the prepared downloader environment.
+  source /path/to/downloader/venv/bin/activate
+  # Download FLORES+ benchmark data.
+  python "$EVAL3/downloaders/dl-flores-all.py"
+  # Download BOUQuET benchmark data.
+  python "$EVAL3/downloaders/dl-bouquet-all.py"
+  # Download parallel BOUQuET benchmark data.
+  python "$EVAL3/downloaders/dl-bouquet-all-par.py"
+  # Download WMT24++ benchmark data.
+  python "$EVAL3/downloaders/dl-wmt-all.py"
+  # Return to the eval3 working directory.
+  cd "$EVAL3"
+  ```
 
-Known models are declared as `MODEL_<alias>` variables in `mk-model.mk` and listed in `MODEL_ALIASES`. Put the alias first on the command line:
+  Concrete example for the current shared download workspace, starting in your own eval3 checkout. The downloader README calls the environment `venvs/eval`; the example below assumes it has been prepared under the shared workspace. Verify that it exists and is usable before downloading. If it is absent, follow the downloader README to prepare an environment in a location you own. Coordinate downloads before modifying shared benchmark data.
 
-```console
+  ```sh
+  # Run from your MARMoT/eval3 checkout.
+  EVAL3="$(pwd -P)"
+  TESTINGDIR=/scratch/project_462001087/shared/testing-shared
+  DATADIR="$TESTINGDIR/data"
+  module load cray-python
+  # Inspect existing data before downloading anything.
+  ls -ld "$TESTINGDIR" "$DATADIR"
+  ls "$DATADIR"
+  # Verify the downloader environment (adjust if yours is elsewhere).
+  test -f "$TESTINGDIR/venvs/eval/bin/activate"
+  ```
+
+  Only when a download is needed, the environment exists, and the shared data owners agree:
+
+  ```sh
+  cd "$TESTINGDIR"
+  source "$TESTINGDIR/venvs/eval/bin/activate"
+  # Authenticate for gated datasets if necessary (interactive).
+  python -c 'from huggingface_hub import login; login()'
+  # Run only the downloader(s) needed; these may replace existing data.
+  python "$EVAL3/downloaders/dl-flores-all.py"
+  python "$EVAL3/downloaders/dl-bouquet-all.py"
+  python "$EVAL3/downloaders/dl-bouquet-all-par.py"
+  python "$EVAL3/downloaders/dl-wmt-all.py"
+  cd "$EVAL3"
+  ```
+
+  Concrete checks of the current data directory:
+
+  ```sh
+  wc -l "$DATADIR/flores_plus/devtest/eng_Latn.txt"
+  wc -l "$DATADIR/bouquet/test/ukr_Cyrl.txt"
+  wc -l "$DATADIR/bouquet_par/test/ukr_Cyrl.txt"
+  wc -l "$DATADIR/wmt24pp/train/en-uk_UA/source.en.txt" \
+        "$DATADIR/wmt24pp/train/en-uk_UA/reference.target.txt"
+  ```
+
+  Expected planner inputs are `data/flores_plus/devtest/<language>.txt`, `data/bouquet/test/<language>.txt`, `data/bouquet_par/test/<language>.txt`, and `data/wmt24pp/train/en-<locale>/{source.en.txt,reference.target.txt}`. Check nonempty files, line alignment, locale variants and benchmark revisions. WMT non-English pairs are constructed using the target-side files of English-centric configurations; confirm alignment rather than assuming it. Existing data should not be silently replaced. Adding datasets has not been exercised recently (approximately half a year, according to the handover context).
+
+## 1. Register models and check snapshots
+
+Refresh the ready-model inventory when new training runs have finished.
+
+```sh
+make models-ready
+```
+
+- **Adding a model collection.**
+
+  Add a PyTorch collection in `include/mk-model.mk` (replace the illustrative directory with an existing collection):
+
+  ```makefile
+  EXTRA_PYTORCH_ROOTS += /scratch/project_462001509/members/tiedeman/MARMoT/models/new-experiments
+  ```
+
+  Each root must contain `<alias>/mammoth/`, with `model_best*` and the training files inside `mammoth`. Use absolute, distinct, non-overlapping roots without whitespace or trailing slashes. Model directory names must be globally unique. Then run:
+
+  ```sh
+  make models-ready-preview
+  make models-ready
+  make list
+  ```
+
+  The preview scans all configured automatic roots; missing roots or duplicate directory aliases cause the audit to fail without replacing `models.ready`. Existing aliases resolve under `NMODELS`, then `PMODELS`, then added PyTorch roots. Added xtransformers roots use `EXTRA_XTRANSFORMERS_ROOTS` and still require explicit `MODEL_<alias>` and `MANUAL_MODEL_ALIASES` declarations. Do not enable automatic registration for legacy xtransformers merely by adding its root. Persist configuration in the shared checkout used by continuation jobs; command-line overrides are for inspection/testing, not a durable scheduler configuration. Verify filesystem permissions and container mounts if the collection is outside the two currently bound projects. The specialized `bleu` and `chrf` HPO tables still use `PMODELS` only.
+
+- **Optional readiness diagnostics and checkpoint inspection.**
+
+  A model alias resolves to the checkpoint directory, normally `<collection>/<alias>/mammoth`, not the parent architecture directory. PyTorch aliases are read from `models.ready`, then resolved under `NMODELS`, `PMODELS`, and added PyTorch roots in order; aliases without `model_best*` are omitted. Manual aliases are a separate mechanism. Registration does not submit jobs.
+
+  The main command is sufficient to refresh the ready-model inventory. The diagnostic commands below are optional alternatives for investigating specific questions, not additional workflow steps. Each independently repeats the relatively expensive inspection of model directories, training logs, Slurm state and hypothesis timestamps (including supported archives). Do not run all of them in sequence merely to register models.
+
+  | Optional command (read-only) | Purpose |
+  |---|---|
+  | `make inspect-training-status` | Full diagnostic report, including training state, checkpoint and hypothesis times, readiness and recommended action. |
+  | `make inspect-training-status-tsv` | Same underlying report in machine-readable TSV format; useful for saving and filtering a single inspection result. |
+  | `make inspect-ready-mismatch` | Show discrepancies between the readiness recommendations and the existing `models.ready` list. |
+  | `make inspect-evaluate-now` | Show models recommended for evaluation or reevaluation; not a general test-coverage or scoring-completeness check. |
+  | `make models-ready-preview` | Print the proposed ready-model inventory without replacing `models.ready`. |
+  | `make inspect-not-ready` | Show models with a NO readiness recommendation, including active training and missing best checkpoints. |
+  | `make inspect-training-review` | Show cases requiring manual review, including unknown training termination or archive-reading problems. |
+
+  For several diagnostic questions, save one report instead of repeating the inspection:
+
+  ```sh
+  # Run one read-only inspection and save its TSV report locally (overwrites this report file).
+  make --no-print-directory -s inspect-training-status-tsv > training-status.tsv
+  ```
+
+  This is a point-in-time report, not a live inventory or an input cache for `models-ready`. Refresh it when model or job state changes. None of the optional diagnostic commands updates `models.ready`, deletes hypotheses or submits jobs. Readiness is distinct from evaluation freshness and completeness: a ready model may still need inference, reevaluation or scoring. Use `make status` for ordinary evaluation progress.
+
+  The training inspector reads training logs, queries Slurm and compares training end, best-checkpoint modification time and hypothesis timestamps. Its default safety margin is 3600 seconds. It includes `hypotheses.tar*` members in the timing audit. A stopped training job with a usable best checkpoint can be eligible even if it ended by timeout or cancellation. Review scientific suitability separately. Unknown training termination is a review case, not automatic acceptance. `models-ready` replaces the list atomically with YES recommendations and refuses an empty replacement; an existing ready file is required by the inspector. Back up a curated list before refreshing it. See the survival guide for exclusions and stale outputs.
+
+  Model summaries are optional for normal PyTorch evaluation:
+
+  ```sh
+  # Generate a missing checkpoint summary for one model (trusted checkpoints only).
+  make MODEL_ALIAS inspect-model-summary
+  # Generate missing checkpoint summaries across the registered collection.
+  make inspect-all-models
+  ```
+
+  These inspect trusted checkpoint files (unsafe loading is used) and generate `evaluation/model-summary.yaml` if absent. Legacy x-transformers backend selection can still require a summary to distinguish the head-dimension-64 variant. PyTorch backend selection is based on collection path. Use `make MODEL_ALIAS which-mammoth` to check it.
+
+  Concrete model example (confirm registration with `make list` first):
+
+  ```sh
+  make A6-L3-A64L32-H4D768 which-mammoth
+  # Optional; loads a trusted checkpoint and may create summary metadata.
+  make A6-L3-A64L32-H4D768 inspect-model-summary
+  ```
+
+## 2. Establish the baseline
+
+Inspect the registered models and their evaluation progress.
+
+```sh
 make list
-make docmt4denhalfbase mk-basic
-make docmt4denhalfbase mk-pairs
+make status
 ```
 
-An alias in a later goal position is rejected, and more than one alias cannot be used in the same invocation. An unlisted model can be addressed directly:
+- **Interpreting status and inspecting artifacts.**
 
-```console
-make MODELDIR=/scratch/project/path/to/model mk-basic
+  `list` shows registered aliases and paths. `status` reports accepted tasks, planned tests, matching live and archived hypotheses and scores, remaining inference/scoring and job states. A zero or small test count is not proof that evaluation is complete. Inspect the plan and expected coverage. `squeue` shows your Slurm jobs, including continuations. `make MODEL_ALIAS list-eval-files` helps locate individual artifacts.
+
+  Concrete artifact inspection:
+
+  ```sh
+  make A6-L3-A64L32-H4D768 list-eval-files
+  E=/scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-architecture/A6-L3-A64L32-H4D768/mammoth/evaluation
+  ls -ld "$E" "$E/logs"
+  ```
+
+  `list-eval-files` expects an existing logs directory and reports loose artifacts. `status` may write archive indexes and remove stale job flags; `squeue` shows only your own jobs.
+
+## 3. Understand the evaluation selection
+
+Use the default benchmark selection unless the experiment requires another policy.
+
+- **Special case: changing benchmark selection.**
+
+  Task selection and benchmark selection are distinct. `inf_tasks.py` proposes task IDs from the training configuration; the accepted list is `evaluation/inf_tasks.txt`. The planner expands the selected translation tasks into dataset/language cases, skipping same-language objectives. Its default proxy is a hard-coded whitelist `EVAL3_PROXY_PAIRS` in `bin/plan_eval3_inference.py`, keyed by original task ID and benchmark name. Missing dataset files are skipped; localized variants may expand or collapse. For the recent 170-task model family, the observed usual proxy result is 131 tests (31 MT, 100 zero-shot), not a universal invariant. Unrestricted plans have been observed with 632 tests. One to six tests for an otherwise comparable model is an anomaly.
+
+  `EVAL3_PROXY_FILTER=0 make MODEL_ALIAS mk-calls` disables the proxy for that invocation, but Make may reuse an existing plan. Reset and replan explicitly if changing the policy; do not mix policies during an active evaluation or assume continuations retain an ad hoc environment setting. Record the policy and plan used. A shared `eval.yaml` has been discussed on Slack (as reported by the maintainer); no implemented or agreed schema is supplied here. It is a future design, not a configuration file the current planner reads.
+
+  Concrete example of changing proxy policy for a quiescent, initialized model (not a routine step):
+
+  ```sh
+  EVAL3_PROXY_FILTER=0 make A6-L3-A64L32-H4D768 reset-replan
+  ```
+
+  Use the same policy for subsequent continuations; do not assume an environment override survives a Slurm submission. Restore archived artifacts first.
+
+## 4. Plan and run
+
+For a new model, accept its tasks and prepare its plan. For an initialized model, preserve the accepted selection. After reviewing coverage, start or resume evaluation. Replace `MODEL_ALIAS` with an alias from `make list`.
+
+```sh
+# New model only, after reviewing the proposed selection:
+make MODEL_ALIAS mk-tasks-force
+make MODEL_ALIAS mk-calls
+make status
+# Start or resume after checking that no other producer is active:
+make MODEL_ALIAS continue-eval
 ```
 
-For alias-based commands, `FIRST_GOAL` retains the alias so recursive and continuation invocations keep the same model context.
+- **Detailed planning, alternative entry points and batch execution.**
 
-## Typical workflow
+  Use an actual alias from `make list` in place of `MODEL_ALIAS`. Start with one model. Do not use force targets blindly if someone curated the accepted task list.
 
-### 1. Prepare the model
+  The `mk-tasks-force` command accepts proposed tasks. Without force, inspect `evaluation/inf_tasks.txt.input` and explicitly prepare the accepted list. Planning generates per-task YAMLs, `plan.out`, `calls.out`, `calls.sacre.out`, `calls.comet.out` and durable `.inf` files. Inspect `evaluation/testing.out` (or `testing.err` on failure) and the test counts before submission. `infer-score` submits model-specific inference and an after-any continuation; it is not a synchronous scoring command. Inference-only is `infer` / `mk-infer`. `mk-infer-score-force` combines acceptance and submission for a fresh model.
 
-```console
-make <alias> mk-basic
+  Concrete example for a newly initialized model with no accepted task selection (do not replace a curated list):
+
+  ```sh
+  make A6-L3-A64L32-H4D768 mk-tasks-force
+  make A6-L3-A64L32-H4D768 mk-calls
+  E=/scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-architecture/A6-L3-A64L32-H4D768/mammoth/evaluation
+  wc -l "$E/tasks/plan.out" "$E/tasks/calls.out" "$E/tasks/calls.sacre.out"
+  make status
+  # After checking coverage and ensuring no other producer is active:
+  make A6-L3-A64L32-H4D768 continue-eval
+  ```
+
+  For an already initialized model, skip `mk-tasks-force`. `reset-replan` requires an accepted task list; if it is absent, initialize the selection first. Use `infer-score` or `mk-infer-score-force` only when fresh inference calls are nonempty; the current submission recipe does not reliably prevent empty inference jobs.
+
+  For a reviewed collection with accepted tasks, `make infer-score-all` attempts inference submission for every registered alias; it is not restricted to the inspector's EVALUATE_NOW recommendations. Prefer explicit per-model submissions when only a few models need work. `make continue-all CONTINUE_MODELS="alias1 alias2"` limits continuation to named models; its default is all registered aliases. Check logs for per-model failures even if a bulk command returns successfully.
+
+  Concrete selective continuation (only for quiescent models with accepted tasks and loose artifacts):
+
+  ```sh
+  make continue-all CONTINUE_MODELS="A6-L3-A64L32-H4D768 G2A4-L3-G32L32-H4D512"
+  ```
+
+  The shared inference queue (`mk-queue`, `submit-inf-worker`) is a separate experimental bridge toward eval4, not the ordinary per-model workflow. Do not mix the two on the same outputs.
+
+## 5. Follow up
+
+Monitor progress; the continuation normally schedules the next required stage.
+
+```sh
+make status
+make squeue
 ```
 
-This stage checks `MODELDIR`, `TESTINGDIR`, `DATADIR`, and `train.yaml`; creates `inf_out`, `inf_logs`, and `inf_scores`; inspects `.pt` checkpoints; selects a Mammoth installation; and ensures the SacreBLEU environment exists. Run initial preparation outside a SLURM allocation.
+- **Recovery and interpretation of progress.**
 
-Useful inspection and maintenance targets include:
+  The continuation replans unfinished inference and scoring. It can submit another inference job or SacreBLEU job, with a separate 10-minute continuation on `small`. The GPU phase normally uses `small-g`. If the pipeline stops, inspect logs, flags and actual jobs before using `make MODEL_ALIAS continue-eval`. For missing scores only, `make MODEL_ALIAS score-if-needed` or `make score-all` can be useful after checking plans. Existing hypotheses are accepted by the planner when their line count matches the source; score files over 500 bytes are treated as already scored. These are pragmatic checks, not content or checkpoint provenance verification. COMET is currently a placeholder and the continuation has an unfinished visualization branch; judge completion by the expected inference and BLEU/chrF artifacts, not a final continuation message alone.
 
-```console
-make <alias> inspect-model-summary
-make <alias> which-mammoth
-make <alias> clean-mammoth
-make <alias> clean-basic
-make venvs
+  Concrete recovery example, after checking jobs belonging to all affected users:
+
+  ```sh
+  make A6-L3-A64L32-H4D768 continue-eval
+  make squeue
+  make status
+  ```
+
+  `score-if-needed` may reuse an old plan; prefer continuation for a fresh assessment. Coordinate ownership of models between users: submission flags are not atomic locks. See the survival guide.
+
+## 6. Convert results to TSV and inspect
+
+Export available scores to per-model TSV reports and inspect them. Preserve valuable existing TSVs before regeneration.
+
+```sh
+module load cray-python
+make sacre-tsv-all
+make list-tsv-all
 ```
 
-### 2. Review language-pair proposals
+- **Report locations, combined tables and visualizations.**
 
-```console
-make <alias> mk-pairs
+  The batch converter reads loose `.sacre` files and produces `evaluation/reports/sacre.tsv` per model (legacy fallback: `eval3/sacre.tsv`). It retains a valid existing TSV when loose scores are absent, but may delete invalid or failed summaries. Preserve a verified copy before conversion or archiving. The older `TSVDIR` variable in `mk-paths.mk` points to `evaluation/tsv`; the batch converter uses `reports` instead. Do not confuse these locations.
+
+  The view commands consume a combined long-form TSV; `sacre-tsv-all` does not assemble it. The supplied checkout has a `sacre.tsv` symlink to a shared table; verify it or explicitly pass `SACRE_TSV=/path/to/combined.tsv`. To combine compatible per-model TSVs manually, check identical headers, use one header followed by all data rows, verify unique artifact/metric keys and write to a new file (never blindly redirect into the shared symlink). Example queries:
+
+  ```sh
+  # Inspect model and evaluation coverage in the combined TSV.
+  make view-inventory SACRE_TSV=/path/to/combined.tsv
+  # View zero-shot scores from the combined TSV.
+  make view-scores SACRE_TSV=/path/to/combined.tsv VIEW_KIND=zero
+  # Compare the scores of two named models.
+  make view-compare SACRE_TSV=/path/to/combined.tsv COMPARE_A=alias1 COMPARE_B=alias2
+  # Generate a score heatmap for the named model.
+  make view-heatmap SACRE_TSV=/path/to/combined.tsv VIEW_MODELS=alias1
+  ```
+
+  Concrete examples using the configured default combined table (verify that it exists and contains these aliases):
+
+  ```sh
+  ls -l sacre.tsv
+  test -s sacre.tsv
+  make view-inventory SACRE_TSV="$PWD/sacre.tsv"
+  make view-scores SACRE_TSV="$PWD/sacre.tsv" VIEW_KIND=zero
+  make view-compare SACRE_TSV="$PWD/sacre.tsv" COMPARE_A=A6-L3-A64L32-H4D768 COMPARE_B=G2A4-L3-G32L32-H4D512
+  make view-heatmap SACRE_TSV="$PWD/sacre.tsv" VIEW_MODELS=A6-L3-A64L32-H4D768
+  ```
+
+  See `RFC_EVAL-VIEW.md` and the actual `VIEW_*` settings in `include/mk-views.mk`. Coverage checks and visualizations are useful exploratory tools, not automated scientific comparisons.
+
+## 7. Pack and archive completed evaluations
+
+After verifying results and stopping producers, preview and archive a completed model. The default retains originals. For a single model, the collection is inferred automatically from its directory name.
+
+```sh
+make evaluation-archive MODEL=MODEL_ALIAS DRY_RUN=1
+make evaluation-archive MODEL=MODEL_ALIAS
 ```
 
-The first run generates:
+- **Collection-specific archiving, restoration and status.**
 
-- `inf_zeroshot.txt.input`
-- `inf_supervised.txt.input`
+  Generate and verify TSVs first; stop all producers and continuations for the model. Bulk archive commands default to the hpo root, not every collection. Start with one model:
 
-Copy or edit these proposals into the corresponding selection files:
+  Concrete example for an architecture model (the explicit root is optional for single-model commands):
 
-- `inf_zeroshot.txt`
-- `inf_supervised.txt`
+  ```sh
+  HPO_ROOT=/scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-architecture
+  make evaluation-archive-list HPO_ROOT="$HPO_ROOT"
+  make evaluation-archive MODEL=A6-L3-A64L32-H4D768 HPO_ROOT="$HPO_ROOT" DRY_RUN=1
+  # Only after checking the preview and stopping all producers:
+  make evaluation-archive MODEL=A6-L3-A64L32-H4D768 HPO_ROOT="$HPO_ROOT"
+  ```
 
-Then rerun `mk-pairs`. To accept both generated proposals without manual review, use:
+  The archive command packs `scores`, `tasks`, `hypotheses`, `configs` separately as `.tar.gz` and verifies them against the originals. It keeps originals by default. After checking the archive and retaining a backup, `DELETE_ORIGINALS=1` explicitly permits deletion of those verified source directories. `reports`, logs, flags and checkpoints are not packed by this target. Archiving is not a complete backup of the model. See the survival guide before deletion, bulk archiving or restoration.
 
-```console
-make <alias> mk-pairs-force
-```
+  `make status` now reads an archived `plan.out` when the live plan is missing and consults hypothesis and score archives when planned files are missing. Live and archived names are combined without double-counting, so archiving and deleting verified originals should no longer reduce reported coverage. Status does not extract files or verify artifact freshness or validity. Inference, scoring and TSV conversion still require loose files; restore the relevant directories before resuming evaluation or recomputing results.
 
-The `-force` targets overwrite the selection files when their generated proposals differ, so use them only when automatic acceptance is intended.
-
-### 3. Plan calls
-
-```console
-make <alias> mk-calls
-```
-
-The planner reads the training configuration and selected pairs, writes task YAML files under `inf_out`, and produces call lists such as:
-
-```text
-inf_out/calls.out
-inf_out/calls.sacre.out
-inf_out/calls.comet.out
-```
-
-Planning succeeds only when `inf_plan.py` emits its completion marker. Its captured diagnostic output is retained as `testing.yaml.err` on failure and renamed to `testing.yaml.out` on success.
-
-### 4. Submit inference and scoring
-
-Common entry points are:
-
-```console
-make <alias> mk-infer
-make <alias> mk-score
-make <alias> mk-infer-score
-```
-
-`mk-infer` submits only inference. `mk-score` submits planned SacreBLEU work. `mk-infer-score` submits inference and a small continuation job with an `afterany` dependency; the continuation replans the model and starts scoring when appropriate.
-
-Force variants run pair selection in automatic-acceptance mode:
-
-```console
-make <alias> mk-infer-force
-make <alias> mk-score-force
-make <alias> mk-infer-score-force
-```
-
-### 5. Resume or finish a pipeline
-
-```console
-make <alias> continue-eval
-make <alias> continue-eval-force
-make continue-all
-make continue-all-force
-```
-
-Continuation removes stale planning output, replans the remaining work, counts the call lists, and chooses the next stage in this order:
-
-1. inference;
-2. SacreBLEU scoring;
-3. COMET scoring;
-4. visualization; or
-5. completion.
-
-`continue-all` applies this logic to every alias, skipping a model when its recorded inference or scoring job is still queued or running.
-
-## Generated files and state markers
-
-For a model directory `MODELDIR`, the parent Makefile derives the following locations:
-
-| Path | Meaning |
-| --- | --- |
-| `model-summary.yaml` | Checkpoint inspection summary. |
-| `mammoth.selected` | Selected Mammoth installation. |
-| `preps.done` | Basic preparation completed. |
-| `pairs.done` | Pair selections exist. |
-| `inf_out/` | Planned YAML files, call lists, generated SLURM scripts, and submission commands. |
-| `inf_logs/` | SLURM stdout and stderr logs. |
-| `inf_scores/` | Evaluation scores. |
-| `*.submitted` | Recorded job IDs used to detect conflicting or active work. |
-| `inference.done`, `metrics.done`, `cnt.done` | Stage termination markers created by generated job scripts. |
-
-The SLURM layer generates:
-
-```text
-inf_out/inf.slurm
-inf_out/cnt.slurm
-inf_out/met.slurm
-inf_out/inf.sbatch
-inf_out/met.sbatch
-```
-
-The `.slurm` files come from the `m4` templates in `../template`. Running the inference or metric script outside SLURM invokes `slurm_distr.sh`, which calculates resources and writes the corresponding `.sbatch` command. Under SLURM, the same generated script executes the planned calls through the wrapper.
-
-## Job locking and continuation semantics
-
-Before creating or submitting work, `clean-inf-lock`, `clean-cnt-lock`, and `clean-met-lock` inspect the relevant `.submitted` marker. If its job ID is still visible to `squeue`, the target stops rather than launching a conflicting job. Otherwise, the stale marker is removed.
-
-Inference and scoring continuations use SLURM's `afterany` dependency. This intentionally runs the continuation step whether the preceding job succeeds or fails, allowing the workflow to inspect and replan residual work. Likewise, the templates create their `*.done` marker from an `EXIT` trap, so a done marker records script termination and is not by itself proof of success. Check the job exit status and logs when diagnosing failures.
-
-## Cleaning and rebuilding
-
-Available cleanup targets include:
-
-```console
-make <alias> clean-calls
-make <alias> clean-slurm
-make <alias> clean-basic
-make <alias> clean
-```
-
-`clean-calls` removes generated call lists and planner logs. `clean-slurm` removes generated job/submission files. `clean-basic` removes the model summary and Mammoth selection. The generic `clean` target also removes generated YAML files from `inf_out`.
-
-Review a target's recipe before cleaning a model with valuable generated state.
-
-## Extending the fragments
-
-When adding a workflow stage:
-
-1. define its paths and state markers in the parent Makefile;
-2. make dependencies explicit so Make can rebuild stale artifacts;
-3. add lock checking before job submission;
-4. update `mk-contr.mk` if the stage participates in continuation;
-5. add required substitutions to the matching template and its `m4` invocation; and
-6. test both initial execution and resumption after partial completion.
-
-Recipes use `set -euo pipefail` where failure propagation matters. Preserve that behavior in multi-command recipes, quote filesystem paths, and remember to double shell dollar signs (`$$`) inside Make recipes.
-
-## Current limitations
-
-- COMET evaluation reports that it is not implemented.
-- Continuation refers to a visualization stage (`mk-viz`), which must be supplied elsewhere in the complete checkout.
-- Model aliases and many filesystem paths are tied to the current LUMI installation.
-- Several targets depend on helper scripts and templates outside this directory; copying `include/` alone is insufficient.
-- A `*.done` file indicates termination, not necessarily successful completion.
-
-The current fragments also contain several implementation details worth checking before production use:
-
-- the virtual-environment recipes test an empty filename (`[ ! -f "" ]`), so they attempt to rebuild whenever invoked;
-- `clean-cnt-lock` removes `INF_FLAG` instead of `CNT_FLAG` after finding a stale continuation marker;
-- `status-score` extracts a job ID from `INF_FLAG` while testing `MET_FLAG`;
-- the recipes for some `*-force` targets split their recursive `make` command at a semicolon and should be verified before relying on them; and
-- the all-model continuation recipes refer to globally expanded flag paths rather than paths derived inside the alias loop.
-
-These observations describe the supplied version. If they are corrected, update this section together with the recipes.
+  Archive inventories are cached in adjacent `.index.json` files when writable. The first status scan may be slow; subsequent scans can reuse unchanged indexes.

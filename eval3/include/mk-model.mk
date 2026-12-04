@@ -10,6 +10,19 @@ XMODELS := /scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-xtransf
 PMODELS := /scratch/project_462001509/members/tiedeman/MARMoT/models/hpo
 NMODELS := /scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-architecture
 
+# Add new collections here, one absolute root per line. Keep paths free of
+# whitespace and trailing slashes. Each root contains <alias>/mammoth/.
+# PyTorch roots participate in automatic readiness; legacy xtransformers
+# roots remain manual-only, as before.
+EXTRA_PYTORCH_ROOTS :=
+EXTRA_XTRANSFORMERS_ROOTS :=
+# EXTRA_PYTORCH_ROOTS += /scratch/project_462001509/members/tiedeman/MARMoT/models/new-experiments
+
+PYTORCH_ROOTS := $(NMODELS) $(PMODELS) $(EXTRA_PYTORCH_ROOTS)
+XTRANSFORMERS_ROOTS := $(XMODELS) $(EXTRA_XTRANSFORMERS_ROOTS)
+ALL_COLLECTION_ROOTS := $(PYTORCH_ROOTS) $(XTRANSFORMERS_ROOTS)
+
+
 # PyTorch models accepted for evaluation.  This is only registration:
 # no model is submitted merely by appearing in this file.
 READY_MODELS_FILE ?= $(SELFDIR)/models.ready
@@ -20,9 +33,16 @@ READY_MODEL_ALIASES := $(strip $(shell \
 # Prefer hpo-architecture if the alias exists in both locations.
 $(foreach a,$(READY_MODEL_ALIASES),\
   $(eval MODEL_$(a) := $(firstword \
-    $(foreach base,$(NMODELS) $(PMODELS),\
+    $(foreach base,$(PYTORCH_ROOTS),\
       $(if $(wildcard $(base)/$(a)/mammoth/model_best*),\
         $(base)/$(a)/mammoth)))))
+
+# Never silently shadow an existing ready alias with an added collection.
+roots_with_checkpoint = $(foreach base,$(1),$(if $(wildcard $(base)/$(2)/mammoth/model_best*),$(base)))
+$(foreach a,$(READY_MODEL_ALIASES),\
+  $(if $(call roots_with_checkpoint,$(EXTRA_PYTORCH_ROOTS),$(a)),\
+    $(if $(word 2,$(call roots_with_checkpoint,$(PYTORCH_ROOTS),$(a))),\
+      $(error Duplicate ready alias $(a) involving an added collection))))
 
 # Keep only ready aliases whose checkpoint directories were resolved.
 # This also protects against a stale models.ready file.
@@ -53,6 +73,10 @@ models-ready-preview:
 >   | sort -u
 
 
+# Remember newly discovered aliases before the legacy manual definitions.
+extra_ready_aliases := $(foreach a,$(READY_MODEL_ALIASES),$(if $(call roots_with_checkpoint,$(EXTRA_PYTORCH_ROOTS),$(a)),$(a)))
+$(foreach a,$(extra_ready_aliases),$(eval extra_ready_path_$(a) := $(MODEL_$(a))))
+
 # Add model aliases here.
 MODEL_big-2p-GAenc-Ldec-320k := $(PMODELS)/big-2p-GAenc-Ldec-320k/mammoth
 
@@ -77,6 +101,8 @@ EX_MANUAL_MODEL_ALIASES := docmt4denhalfbase docmt4denhalfsmall docmt4denhalfxl 
   docmt10denhalf docmt4 finnish finnish_denoise_xl denoise d_fincentric \
   d_halfsharedenc d_sharedenc LGAenc LGAenc_fincentric sentmtdenoise sentmthalfsmall \
   sentmthalfxl big-2p-GAenc-Ldec-320k
+
+$(foreach a,$(extra_ready_aliases),$(if $(filter $(extra_ready_path_$(a)),$(MODEL_$(a))),,$(error Added collection alias $(a) conflicts with a manual definition)))
 
 MODEL_ALIASES := $(sort $(MANUAL_MODEL_ALIASES) $(READY_MODEL_ALIASES))
 
@@ -186,7 +212,7 @@ stale-hypotheses:
 
 
 TRAINING_STATUS_MARGIN ?= 3600
-TRAINING_STATUS_ROOTS ?= $(PMODELS) $(NMODELS)
+TRAINING_STATUS_ROOTS ?= $(PMODELS) $(NMODELS) $(EXTRA_PYTORCH_ROOTS)
 
 .PHONY: inspect-training-status \
         inspect-training-status-tsv \

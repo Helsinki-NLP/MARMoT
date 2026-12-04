@@ -22,8 +22,8 @@ Run from `MARMoT/eval3` on the login node. Examples use registered architecture 
 | Start all | `make infer-score-all` | All registered aliases; may submit unnecessary work; prefer selective continuation |
 | Convert scores | `make sacre-tsv-all` | Per-model TSVs; can delete invalid reports |
 | List TSVs (not coverage validation) | `make list-tsv-all` | Read only |
-| Preview archive | `make evaluation-archive MODEL=A6-L3-A64L32-H4D768 HPO_ROOT=/scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-architecture DRY_RUN=1` | No packing/deletion |
-| Pack one | `make evaluation-archive MODEL=A6-L3-A64L32-H4D768 HPO_ROOT=/scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-architecture` | Keeps originals |
+| Preview archive | `make evaluation-archive MODEL=A6-L3-A64L32-H4D768 DRY_RUN=1` | No packing/deletion |
+| Pack one | `make evaluation-archive MODEL=A6-L3-A64L32-H4D768` | Keeps originals |
 
 ## Quick routine
 
@@ -99,3 +99,21 @@ make A6-L3-A64L32-H4D768 which-mammoth
 ```
 
 The first command expects an existing evaluation logs directory and reports loose files only; it uses legacy zero-shot suffix labels. The second may write backend selection metadata. `make status` is archive-aware; its first scan may be slow, subsequent scans reuse unchanged archive indexes. See [VALIDATION.md](VALIDATION.md) for the acceptance procedure and limits of testing.
+
+## Add a model collection
+
+Add a PyTorch collection in `include/mk-model.mk` (replace the illustrative directory with an existing collection):
+
+```makefile
+EXTRA_PYTORCH_ROOTS += /scratch/project_462001509/members/tiedeman/MARMoT/models/new-experiments
+```
+
+Each root must contain `<alias>/mammoth/`, with `model_best*` and the training files inside `mammoth`. Use absolute, distinct, non-overlapping roots without whitespace or trailing slashes. Model directory names must be globally unique. Then run:
+
+```sh
+make models-ready-preview
+make models-ready
+make list
+```
+
+The preview scans all configured automatic roots; missing roots or duplicate directory aliases cause the audit to fail without replacing `models.ready`. Existing aliases resolve under `NMODELS`, then `PMODELS`, then added PyTorch roots. Added xtransformers roots use `EXTRA_XTRANSFORMERS_ROOTS` and still require explicit `MODEL_<alias>` and `MANUAL_MODEL_ALIASES` declarations. Do not enable automatic registration for legacy xtransformers merely by adding its root. Persist configuration in the shared checkout used by continuation jobs; command-line overrides are for inspection/testing, not a durable scheduler configuration. Verify filesystem permissions and container mounts if the collection is outside the two currently bound projects. The specialized `bleu` and `chrf` HPO tables still use `PMODELS` only.

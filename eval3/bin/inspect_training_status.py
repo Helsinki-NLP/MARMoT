@@ -380,7 +380,12 @@ def hypothesis_times(model):
     # --------------------------------------------------------
 
     for archive in sorted(
-        evaluation.glob("hypotheses.tar*")
+        evaluation / name
+        for name in (
+            "hypotheses.tar.gz",
+            "hypotheses.tgz",
+            "hypotheses.tar",
+        )
     ):
         if not archive.is_file():
             continue
@@ -666,6 +671,17 @@ def main():
             parser.error(
                 f"Missing model root: {root}"
             )
+
+    # The ready file stores bare aliases, not collection-qualified names.
+    # Refuse ambiguous inventories before emitting any readiness rows.
+    locations = {}
+    for root in roots:
+        for model in root.iterdir():
+            if not (model / "mammoth").is_dir():
+                continue
+            previous = locations.setdefault(model.name, model)
+            if previous != model:
+                parser.error(f"Duplicate model alias {model.name}: {previous} and {model}")
 
     # --------------------------------------------------------
     # Read models.ready

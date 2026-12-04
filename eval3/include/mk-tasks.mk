@@ -30,6 +30,8 @@ $(TASKS): $(TASKSINPUT) | $(BAS_DONE)
 >     touch "$@"; \
 >   fi; \
 >   echo "mk-tasks.mk: ✅ Accepted proposed tasks: $@"; \
+> elif [ -f "$@" ]; then \
+>   echo "mk-tasks.mk: ✅ Preserving accepted task selection: $@"; \
 > else \
 >   echo "mk-tasks.mk: ❌ Missing task selection: $@" >&2; \
 >   echo "mk-tasks.mk:    Read suggestions from: $<" >&2; \

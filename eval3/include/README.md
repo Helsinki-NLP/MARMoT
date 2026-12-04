@@ -239,3 +239,34 @@ The current fragments also contain several implementation details worth checking
 - the all-model continuation recipes refer to globally expanded flag paths rather than paths derived inside the alias loop.
 
 These observations describe the supplied version. If they are corrected, update this section together with the recipes.
+
+## Model collection configuration (eval3)
+
+Add a PyTorch collection in `include/mk-model.mk` (replace the illustrative directory with an existing collection):
+
+```makefile
+EXTRA_PYTORCH_ROOTS += /scratch/project_462001509/members/tiedeman/MARMoT/models/new-experiments
+```
+
+Each root must contain `<alias>/mammoth/`, with `model_best*` and the training files inside `mammoth`. Use absolute, distinct, non-overlapping roots without whitespace or trailing slashes. Model directory names must be globally unique.  After adding a new model collection, check which models are ready for evaluation:
+
+```bash
+make models-ready-preview
+```
+
+If the result looks correct, update the list of registered models:
+
+```bash
+make models-ready
+make list
+```
+
+- **Model discovery.** These commands inspect all configured PyTorch model collections.
+  - Existing collections are searched before newly added collections.
+  - Model names should be unique across collections.
+  - If a configured directory is missing or duplicate model names are found, the readiness check fails without changing `models.ready`.
+
+- **Special situations:**
+  - **Xtransformers models:** Add their collection directories to `EXTRA_XTRANSFORMERS_ROOTS`. Unlike PyTorch models, these models still need to be registered individually using `MODEL_<alias>` and `MANUAL_MODEL_ALIASES`.
+  - **Slurm continuation jobs:** Make permanent configuration changes in `include/mk-model.mk`, so that subsequent jobs use the same configuration. Use command-line overrides only for temporary testing.
+  - **Legacy analysis commands:** `make bleu` and `make chrf` still examine only the original HPO collection (`PMODELS`).
