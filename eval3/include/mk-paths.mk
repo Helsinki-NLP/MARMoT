@@ -12,10 +12,10 @@ EVALDIR     := $(MODELDIR_CLEAN)/evaluation
 
 # Infer the Mammoth implementation type from the model collection.
 MAMMOTH_TYPE := unknown
-ifneq ($(filter $(XMODELS)/%,$(MODELDIR_CLEAN)),)
+ifneq ($(filter $(addsuffix /%,$(XTRANSFORMERS_ROOTS)),$(MODELDIR_CLEAN)),)
   MAMMOTH_TYPE := xtransformers
 endif
-ifneq ($(filter $(PMODELS)/% $(NMODELS)/%,$(MODELDIR_CLEAN)),)
+ifneq ($(filter $(addsuffix /%,$(PYTORCH_ROOTS)),$(MODELDIR_CLEAN)),)
   MAMMOTH_TYPE := pytorch
 endif
 

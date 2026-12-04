@@ -14,7 +14,7 @@ For stale hypotheses, quarantine affected hypotheses and corresponding scores ou
 
 ## ii. Archiving and restoration
 
-Archive only quiescent models after checking TSV completeness. The commands operate on `<HPO_ROOT>/<alias>/mammoth/evaluation`. To use another collection, explicitly set `HPO_ROOT` to its real root. Example:
+Archive only quiescent models after checking TSV completeness. The commands operate on `<HPO_ROOT>/<alias>/mammoth/evaluation`. Single-model archive and restore infer the root from the directory name unless HPO_ROOT is supplied. Bulk and explicit-directory commands retain their single-root scope. Example:
 
 ```sh
 make evaluation-archive MODEL=A6-L3-A64L32-H4D768 HPO_ROOT=/scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-architecture DRY_RUN=1
@@ -56,11 +56,27 @@ The first migration stages recognized legacy files, moves them into `evaluation/
 
 ## iv. Compare models.ready with actual readiness
 
-`make inspect-ready-mismatch` shows discrepancies; `make models-ready-preview` shows proposed replacement. Choose the relevant diagnostic before `make models-ready`; both are not required. The inspector needs an existing ready file: for a genuinely new checkout without one, create an empty file only after verifying the path is absent, e.g. `test -e models.ready || touch models.ready`. A failed or empty refresh preserves the existing list. `make list` shows resolved aliases, not necessarily every line in the file. Duplicate names across roots are ambiguous (resolution prefers NMODELS); resolve collisions before evaluation. The inspector scans PMODELS and NMODELS by default, not the manual x-transformers collection.
+`make inspect-ready-mismatch` shows discrepancies; `make models-ready-preview` shows proposed replacement. Choose the relevant diagnostic before `make models-ready`; both are not required. The inspector needs an existing ready file: for a genuinely new checkout without one, create an empty file only after verifying the path is absent, e.g. `test -e models.ready || touch models.ready`. A failed or empty refresh preserves the existing list. `make list` shows resolved aliases, not necessarily every line in the file. Duplicate names across roots are ambiguous (resolution prefers NMODELS); resolve collisions before evaluation. The inspector scans PMODELS, NMODELS and EXTRA_PYTORCH_ROOTS by default, not manual xtransformers collections.
 
 ## v. Add another model collection
 
-For an already registered model selected by its exact directory, `make MODELDIR=/scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-architecture/A6-L3-A64L32-H4D768/mammoth mk-calls` works only when backend selection recognizes the path or an appropriate backend override is supplied and verified. For a permanent collection, coordinate updates to root definitions, alias resolution, `TRAINING_STATUS_ROOTS`, backend classification in `mk-paths.mk`, archive root, container bindings and permissions. Unregistered or ambiguously resolved MODELDIR values are not safe for recursive workflows or continuations. Register a unique alias first. Changing only the inspector's roots is insufficient: it can recommend aliases that the resolver cannot find. The current `EX_MANUAL_MODEL_ALIASES` list is not the `MANUAL_MODEL_ALIASES` variable used by `MODEL_ALIASES`; verify explicit manual activation. Check `make list` and `which-mammoth` before planning. Avoid duplicate aliases and paths containing whitespace (several recipes use shell word lists).
+Add a PyTorch collection in `include/mk-model.mk` (replace the illustrative directory with an existing collection):
+
+```makefile
+EXTRA_PYTORCH_ROOTS += /scratch/project_462001509/members/tiedeman/MARMoT/models/new-experiments
+```
+
+Each root must contain `<alias>/mammoth/`, with `model_best*` and the training files inside `mammoth`. Use absolute, distinct, non-overlapping roots without whitespace or trailing slashes. Model directory names must be globally unique. Then run:
+
+```sh
+make models-ready-preview
+make models-ready
+make list
+```
+
+The preview scans all configured automatic roots; missing roots or duplicate directory aliases cause the audit to fail without replacing `models.ready`. Existing aliases resolve under `NMODELS`, then `PMODELS`, then added PyTorch roots. Added xtransformers roots use `EXTRA_XTRANSFORMERS_ROOTS` and still require explicit `MODEL_<alias>` and `MANUAL_MODEL_ALIASES` declarations. Do not enable automatic registration for legacy xtransformers merely by adding its root. Persist configuration in the shared checkout used by continuation jobs; command-line overrides are for inspection/testing, not a durable scheduler configuration. Verify filesystem permissions and container mounts if the collection is outside the two currently bound projects. The specialized `bleu` and `chrf` HPO tables still use `PMODELS` only.
+
+For a duplicate, rename or relocate the conflicting model only after coordinating with its owner and stopping jobs. Do not resolve ambiguity by changing root order. Explicit MODELDIR does not replace a unique registered alias for continuations.
 
 ## vi. Missing train.yaml
 

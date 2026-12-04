@@ -178,10 +178,10 @@ help:
 >   'Archiving and migration (quiescent models only):' \
 >   '  make evaluation-archive-list' \
 >   '  * make evaluation-archive MODEL=alias DRY_RUN=1' \
->   '  make evaluation-archive MODEL=alias                    keep originals by default' \
+>   '  make evaluation-archive MODEL=alias                    auto-select root; keep originals' \
 >   '  make evaluation-archive-all DRY_RUN=1                  preview all under HPO_ROOT' \
 >   '  make evaluation-archive-dir EVAL_DIR=...               explicit directory under HPO_ROOT' \
->   '  make evaluation-restore MODEL=alias                    restore absent directories' \
+>   '  make evaluation-restore MODEL=alias                    auto-select root; restore absent directories' \
 >   '  DELETE_ORIGINALS=1 opts into deletion after verification; see survival guide.' \
 >   '  make <MODEL> migrate-eval-dry-run                      legacy directory move preview' \
 >   '  make <MODEL> migrate-eval                              execute directory migration' \
@@ -453,7 +453,19 @@ inspect-all-models:
 .RECIPEPREFIX := >
 SHELL := /bin/bash
 
-HPO_ROOT ?= /scratch/project_462001509/members/tiedeman/MARMoT/models/hpo
+# Bulk operations remain restricted to one root. For a single model,
+# discover its collection unless the operator explicitly supplies HPO_ROOT.
+ARCHIVE_ROOT_EXPLICIT := $(if $(filter undefined,$(origin HPO_ROOT)),,yes)
+HPO_ROOT ?= $(PMODELS)
+ARCHIVE_SELECT_ROOT = root="$(HPO_ROOT)"; \
+  if [[ "$(ARCHIVE_ROOT_EXPLICIT)" != yes ]]; then \
+    matches=(); \
+    for base in $(ALL_COLLECTION_ROOTS); do \
+      [[ ! -d "$$base/$$model/mammoth" ]] || matches+=("$$base"); \
+    done; \
+    [[ "$${\#matches[@]}" == 1 ]] || { echo "ERROR: expected one model directory for $$model; specify HPO_ROOT explicitly" >&2; exit 1; }; \
+    root="$${matches[0]}"; \
+  fi
 
 DRY_RUN ?= 0
 DELETE_ORIGINALS ?= 0
@@ -499,8 +511,9 @@ evaluation-archive:
 > [[ -n "$$model" && "$$model" != */* && "$$model" != "." && "$$model" != ".." ]] || { \
 >   echo "ERROR: invalid MODEL"; exit 1; \
 > }; \
+> $(ARCHIVE_SELECT_ROOT); \
 > $(MAKE) --no-print-directory evaluation-archive-dir \
->   EVAL_DIR="$(HPO_ROOT)/$$model/mammoth/evaluation" \
+>   HPO_ROOT="$$root" EVAL_DIR="$$root/$$model/mammoth/evaluation" \
 >   DRY_RUN="$(DRY_RUN)" \
 >   DELETE_ORIGINALS="$(DELETE_ORIGINALS)"
 
@@ -593,7 +606,8 @@ evaluation-restore:
 > [[ -n "$$model" && "$$model" != */* && "$$model" != "." && "$$model" != ".." ]] || { \
 >   echo "ERROR: invalid MODEL"; exit 1; \
 > }; \
-> d="$(HPO_ROOT)/$$model/mammoth/evaluation"; \
+> $(ARCHIVE_SELECT_ROOT); \
+> d="$$root/$$model/mammoth/evaluation"; \
 > [[ -d "$$d" && ! -L "$$d" ]] || exit 1; \
 > for name in scores tasks hypotheses configs; do \
 >   archive="$$d/$$name.tar.gz"; \
