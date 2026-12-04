@@ -16,7 +16,7 @@ NMODELS := /scratch/project_462001509/members/tiedeman/MARMoT/models/hpo-archite
 # roots remain manual-only, as before.
 EXTRA_PYTORCH_ROOTS :=
 EXTRA_XTRANSFORMERS_ROOTS :=
-# EXTRA_PYTORCH_ROOTS += /scratch/project_462001509/members/tiedeman/MARMoT/models/new-experiments
+EXTRA_PYTORCH_ROOTS += /scratch/project_462001509/members/tiedeman/MARMoT/models/flagship
 
 PYTORCH_ROOTS := $(NMODELS) $(PMODELS) $(EXTRA_PYTORCH_ROOTS)
 XTRANSFORMERS_ROOTS := $(XMODELS) $(EXTRA_XTRANSFORMERS_ROOTS)
